@@ -1,3 +1,4 @@
+import { notifyDiscordIfNeeded } from './_discord.js';
 import { readHistory, runStatusCheck } from './_probe.js';
 
 export default async function handler(req, res) {
@@ -11,6 +12,8 @@ export default async function handler(req, res) {
       runStatusCheck(),
       readHistory(),
     ]);
+
+    await notifyDiscordIfNeeded(current);
 
     res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

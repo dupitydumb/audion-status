@@ -3,8 +3,8 @@
 A zero-dependency, independently hosted uptime and status monitor for `audion-vps` designed for Vercel. Because all health probes run server-side inside Vercel Serverless Functions (`/api/check`), the page avoids CORS issues and stays online even if your VPS is completely unreachable.
 
 ## What It Monitors
-- **Core API & Sync Server** (`GET /status?format=json`) — edge-to-origin latency, server version, continuous uptime
-- **PostgreSQL Database** (`SELECT 1` status & latency reported by `/status`)
+- **Core API & Sync Server** (`GET /status?format=json`): edge-to-origin latency, server version, continuous uptime
+- **PostgreSQL Database**: `SELECT 1` status & latency reported by `/status`
 - **Billing & Subscriptions** (`GET /polar/plans`)
 - **Funding & Public Metrics** (`GET /funding/status`)
 - **Plugin Registry & Telemetry** (`GET /telemetry/plugin/stats`)
@@ -19,15 +19,24 @@ vercel
 vercel --prod
 ```
 
-### Option B: GitHub → Vercel Dashboard
-1. Push this folder to a new GitHub repository (e.g. `audion-status`).
-2. Import it in Vercel (`Add New → Project`), leave **Framework Preset** as `Other`, and click **Deploy**.
-3. Set Environment Variables in **Project Settings → Environment Variables**:
+### Option B: GitHub -> Vercel Dashboard
+1. Push this folder to a GitHub repository (for example, `audion-status`).
+2. Import it in Vercel (`Add New -> Project`), leave **Framework Preset** as `Other`, and click **Deploy**.
+3. Set Environment Variables in **Project Settings -> Environment Variables**:
    - `AUDION_API_URL` = `https://api.audionplayer.com`
    - `AUDION_WEB_URL` = `https://www.audionplayer.com`
 
-## Optional: 24/7 Persistent Uptime History (Upstash Redis)
-Out of the box, the page works immediately with live server-side probes and browser-session history. To record 24/7 uptime bars every 5 minutes even when nobody is viewing the page:
-1. Add the free **Upstash Redis** integration in Vercel Marketplace (this sets `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`).
+## Optional: Discord Outage & Recovery Alerts
+Both `/api/check` and `/api/cron` automatically send a Discord embed when any monitored service transitions to `outage`, and a green recovery embed when all services return to `operational`. Alerts are deduplicated by state transition (persisted in Upstash Redis when configured, with in-memory fallback per instance).
+
+Set these in **Project Settings -> Environment Variables**:
+- `DISCORD_WEBHOOK_URL`: Discord channel webhook URL (`https://discord.com/api/webhooks/...`).
+- `DISCORD_STATUS_PAGE_URL` *(optional)*: Link attached to the Discord embed title.
+- `DISCORD_MENTION` *(optional)*: User or role mention prepended to outage alerts (for example, `<@&1234567890>`).
+- `DISCORD_ALERT_ON_DEGRADED` *(optional)*: Set to `true` to alert on slow/degraded states as well as outages (defaults to `false`).
+
+## Optional: 24/7 Background Checks & Persistent History
+Out of the box, the page works immediately with live server-side probes and browser-session history. To record 24/7 uptime bars and trigger Discord alerts even when nobody has the page open:
+1. Add the free **Upstash Redis** integration in Vercel Marketplace (sets `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`).
 2. Optionally set `CRON_SECRET` in Vercel Environment Variables.
-3. `vercel.json` already configures a 5-minute cron hitting `/api/cron` to store rolling 90-point history.
+3. Schedule an external cron (such as cron-job.org or GitHub Actions) every 5 minutes to `GET https://<your-domain>/api/cron` with header `Authorization: Bearer <CRON_SECRET>`.

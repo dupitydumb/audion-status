@@ -1,3 +1,4 @@
+import { notifyDiscordIfNeeded } from './_discord.js';
 import { recordSnapshot, runStatusCheck } from './_probe.js';
 
 export default async function handler(req, res) {
@@ -12,12 +13,16 @@ export default async function handler(req, res) {
 
   try {
     const result = await runStatusCheck();
-    const saved = await recordSnapshot(result);
+    const [saved, discord] = await Promise.all([
+      recordSnapshot(result),
+      notifyDiscordIfNeeded(result),
+    ]);
     res.status(200).json({
       ok: true,
       overall: result.overall,
       checkedAt: result.checkedAt,
       savedToKv: saved,
+      discord,
     });
   } catch (err) {
     res.status(500).json({
