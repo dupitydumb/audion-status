@@ -27,10 +27,11 @@ vercel --prod
    - `AUDION_WEB_URL` = `https://www.audionplayer.com`
 
 ## Optional: Discord Outage & Recovery Alerts
-Both `/api/check` and `/api/cron` automatically send a Discord embed when any monitored service transitions to `outage`, and a green recovery embed when all services return to `operational`. Alerts are deduplicated by state transition (persisted in Upstash Redis when configured, with in-memory fallback per instance).
+Both `/api/check` and `/api/cron` send a Discord embed only after a monitored service stays in `outage` for at least **3 minutes** (180 seconds by default), filtering out brief blips or temporary rate limits. When all previously alerted services return to `operational`, a green recovery embed is sent. Alerts are deduplicated and tracked across checks using Upstash Redis when configured (recommended for reliable 3-minute tracking across serverless cold starts), with an in-memory per-instance fallback.
 
 Set these in **Project Settings -> Environment Variables**:
 - `DISCORD_WEBHOOK_URL`: Discord channel webhook URL (`https://discord.com/api/webhooks/...`).
+- `DISCORD_MIN_OUTAGE_SEC` *(optional)*: Minimum continuous outage duration in seconds before alerting (defaults to `180`).
 - `DISCORD_STATUS_PAGE_URL` *(optional)*: Link attached to the Discord embed title.
 - `DISCORD_MENTION` *(optional)*: User or role mention prepended to outage alerts (for example, `<@&1234567890>`).
 - `DISCORD_ALERT_ON_DEGRADED` *(optional)*: Set to `true` to alert on slow/degraded states as well as outages (defaults to `false`).

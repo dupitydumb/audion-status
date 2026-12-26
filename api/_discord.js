@@ -1,7 +1,9 @@
-// Zero-dependency Discord webhook notifier with KV + in-memory state deduplication
+// Zero-dependency Discord webhook notifier with 3-minute sustained outage threshold
+// and KV + in-memory state deduplication
 
 const ALERT_STATE_KEY = 'audion:status:discord_alert_state:v1';
 const WEBHOOK_TIMEOUT_MS = 5000;
+const DEFAULT_MIN_OUTAGE_SEC = 180;
 const ALLOWED_WEBHOOK_PREFIXES = [
   'https://discord.com/api/webhooks/',
   'https://discordapp.com/api/webhooks/',
@@ -14,8 +16,9 @@ const COLOR_DEGRADED = 0xb45d00;
 const COLOR_RECOVERED = 0x146c43;
 
 let memoryAlertState = {
-  downIds: [],
-  downNames: {},
+  firstDownAt: {},
+  alertedIds: [],
+  alertedNames: {},
   lastSentAt: 0,
 };
 
@@ -29,12 +32,19 @@ function getWebhookConfig() {
   const mention = (process.env.DISCORD_MENTION || '').trim() || null;
   const alertOnDegraded = (process.env.DISCORD_ALERT_ON_DEGRADED || '').trim().toLowerCase() === 'true';
 
+  const rawMinSec = process.env.DISCORD_MIN_OUTAGE_SEC;
+  const parsedMinSec = rawMinSec !== undefined && rawMinSec !== '' ? Number.parseInt(rawMinSec, 10) : DEFAULT_MIN_OUTAGE_SEC;
+  const minOutageMs = Number.isFinite(parsedMinSec) && parsedMinSec >= 0
+    ? parsedMinSec * 1000
+    : DEFAULT_MIN_OUTAGE_SEC * 1000;
+
   return {
     invalid: false,
     url,
     statusPageUrl,
     mention,
     alertOnDegraded,
+    minOutageMs,
   };
 }
 
@@ -44,35 +54,60 @@ function getKvConfig() {
   return url && token ? { url, token } : null;
 }
 
+function cloneState(state) {
+  return {
+    firstDownAt: { ...(state.firstDownAt || {}) },
+    alertedIds: [...(state.alertedIds || [])],
+    alertedNames: { ...(state.alertedNames || {}) },
+    lastSentAt: typeof state.lastSentAt === 'number' ? state.lastSentAt : 0,
+  };
+}
+
+function normalizeParsedState(parsed) {
+  const alertedIds = Array.isArray(parsed.alertedIds)
+    ? parsed.alertedIds
+    : Array.isArray(parsed.downIds)
+    ? parsed.downIds
+    : [];
+  const alertedNames = parsed.alertedNames && typeof parsed.alertedNames === 'object'
+    ? parsed.alertedNames
+    : parsed.downNames && typeof parsed.downNames === 'object'
+    ? parsed.downNames
+    : {};
+  const firstDownAt = parsed.firstDownAt && typeof parsed.firstDownAt === 'object'
+    ? parsed.firstDownAt
+    : {};
+  return {
+    firstDownAt,
+    alertedIds,
+    alertedNames,
+    lastSentAt: typeof parsed.lastSentAt === 'number' ? parsed.lastSentAt : 0,
+  };
+}
+
 async function readAlertState() {
   const kv = getKvConfig();
-  if (!kv) return { ...memoryAlertState, downIds: [...memoryAlertState.downIds], downNames: { ...memoryAlertState.downNames } };
+  if (!kv) return cloneState(memoryAlertState);
 
   try {
     const res = await fetch(`${kv.url}/get/${encodeURIComponent(ALERT_STATE_KEY)}`, {
       headers: { Authorization: `Bearer ${kv.token}` },
       signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return { ...memoryAlertState };
+    if (!res.ok) return cloneState(memoryAlertState);
     const data = await res.json();
-    if (!data?.result) return { downIds: [], downNames: {}, lastSentAt: 0 };
+    if (!data?.result) {
+      return { firstDownAt: {}, alertedIds: [], alertedNames: {}, lastSentAt: 0 };
+    }
     const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
-    return {
-      downIds: Array.isArray(parsed.downIds) ? parsed.downIds : [],
-      downNames: parsed.downNames && typeof parsed.downNames === 'object' ? parsed.downNames : {},
-      lastSentAt: typeof parsed.lastSentAt === 'number' ? parsed.lastSentAt : 0,
-    };
+    return normalizeParsedState(parsed);
   } catch {
-    return { ...memoryAlertState };
+    return cloneState(memoryAlertState);
   }
 }
 
 async function writeAlertState(state) {
-  memoryAlertState = {
-    downIds: [...state.downIds],
-    downNames: { ...state.downNames },
-    lastSentAt: state.lastSentAt,
-  };
+  memoryAlertState = cloneState(state);
 
   const kv = getKvConfig();
   if (!kv) return;
@@ -84,7 +119,7 @@ async function writeAlertState(state) {
         Authorization: `Bearer ${kv.token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(state),
+      body: JSON.stringify(memoryAlertState),
       signal: AbortSignal.timeout(3000),
     });
   } catch {
@@ -92,15 +127,28 @@ async function writeAlertState(state) {
   }
 }
 
-export function buildDiscordPayload(result, affectedComponents, { event, recoveredNames = [], config }) {
+function formatDuration(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min > 0 && sec > 0) return `${min}m ${sec}s`;
+  if (min > 0) return `${min}m`;
+  return `${sec}s`;
+}
+
+export function buildDiscordPayload(
+  result,
+  affectedComponents,
+  { event, recoveredNames = [], firstDownAt = {}, now = Date.now(), config },
+) {
   const host = (result.targets?.apiUrl || 'api.audionplayer.com').replace(/^https?:\/\//, '');
-  const timestamp = new Date(result.checkedAt || Date.now()).toISOString();
+  const timestamp = new Date(result.checkedAt || now).toISOString();
 
   if (event === 'recovered') {
     const recoveredList = recoveredNames.length
       ? recoveredNames.join(', ')
       : 'All monitored services';
-    const fields = result.components
+    const fields = (result.components || [])
       .filter((c) => recoveredNames.includes(c.name) || recoveredNames.length === 0)
       .slice(0, 6)
       .map((c) => ({
@@ -134,16 +182,18 @@ export function buildDiscordPayload(result, affectedComponents, { event, recover
       ? `Audion Service Outage (${count} ${noun} down)`
       : `Audion Service Degraded (${count} ${noun} affected)`,
     description: hasOutage
-      ? 'One or more Audion endpoints failed live server-side health checks.'
-      : 'One or more Audion endpoints reported elevated latency or partial degradation.',
+      ? 'One or more Audion endpoints remained down past the outage threshold.'
+      : 'One or more Audion endpoints remained degraded past the alert threshold.',
     color: hasOutage ? COLOR_OUTAGE : COLOR_DEGRADED,
     fields: affectedComponents.slice(0, 10).map((c) => {
       const statusLabel = c.status === 'outage' ? 'Outage' : 'Degraded';
       const detail = c.error || (c.statusCode ? `HTTP ${c.statusCode}` : 'Check failed');
       const latency = c.latencyMs != null ? `${c.latencyMs} ms` : 'n/a';
+      const started = firstDownAt[c.id];
+      const downFor = typeof started === 'number' ? formatDuration(now - started) : '0s';
       return {
         name: `${c.name} (${statusLabel})`,
-        value: `Endpoint: \`${c.endpoint}\`\nDetail: \`${detail}\` (${latency})`,
+        value: `Endpoint: \`${c.endpoint}\`\nDetail: \`${detail}\` (${latency}) | Down for: ${downFor}`,
         inline: false,
       };
     }),
@@ -162,7 +212,18 @@ export function buildDiscordPayload(result, affectedComponents, { event, recover
   return payload;
 }
 
-export async function notifyDiscordIfNeeded(result, { fetchImpl = fetch } = {}) {
+function mapsEqual(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => a[k] === b[k]);
+}
+
+function arraysEqual(a, b) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+export async function notifyDiscordIfNeeded(result, { fetchImpl = fetch, now = Date.now() } = {}) {
   const config = getWebhookConfig();
   if (!config) {
     return { sent: false, event: 'none', reason: 'webhook_not_configured' };
@@ -174,37 +235,69 @@ export async function notifyDiscordIfNeeded(result, { fetchImpl = fetch } = {}) 
   const affected = (result.components || []).filter(
     (c) => c.status === 'outage' || (config.alertOnDegraded && c.status === 'degraded'),
   );
-  const currentIds = affected.map((c) => c.id).sort();
+  const affectedById = new Map(affected.map((c) => [c.id, c]));
   const prev = await readAlertState();
-  const prevSet = new Set(prev.downIds);
 
-  // Determine if a notification should be sent:
-  // 1. A newly affected service appeared (transition UP -> DOWN or additional service down)
-  // 2. Previously affected services are now all operational (transition DOWN -> UP)
-  const hasNewlyDown = currentIds.some((id) => !prevSet.has(id));
-  const hasRecovered = currentIds.length === 0 && prev.downIds.length > 0;
+  // Track first-seen down timestamp only for currently affected components
+  const nextFirstDownAt = {};
+  for (const comp of affected) {
+    nextFirstDownAt[comp.id] =
+      typeof prev.firstDownAt[comp.id] === 'number' ? prev.firstDownAt[comp.id] : now;
+  }
 
-  if (!hasNewlyDown && !hasRecovered) {
-    // If a subset of services recovered while others remain down, shrink tracked state silently
-    if (currentIds.length > 0 && currentIds.length < prev.downIds.length) {
+  // Only components down for at least minOutageMs (default 3 minutes) qualify for Discord alerts
+  const eligible = affected.filter((c) => now - nextFirstDownAt[c.id] >= config.minOutageMs);
+  const eligibleIds = eligible.map((c) => c.id).sort();
+  const prevAlertedSet = new Set(prev.alertedIds);
+
+  const hasNewlyEligible = eligibleIds.some((id) => !prevAlertedSet.has(id));
+  const hasRecoveredFromAlert = affected.length === 0 && prev.alertedIds.length > 0;
+
+  if (!hasNewlyEligible && !hasRecoveredFromAlert) {
+    // Keep only still-down IDs in alertedIds so a recovered service alerts again if it drops later
+    const nextAlertedIds = prev.alertedIds.filter((id) => affectedById.has(id));
+    const nextAlertedNames = Object.fromEntries(
+      nextAlertedIds.map((id) => [id, prev.alertedNames[id] || affectedById.get(id)?.name || id]),
+    );
+
+    const stateChanged =
+      !mapsEqual(prev.firstDownAt, nextFirstDownAt) ||
+      !arraysEqual(prev.alertedIds, nextAlertedIds);
+
+    if (stateChanged) {
       await writeAlertState({
-        downIds: currentIds,
-        downNames: Object.fromEntries(affected.map((c) => [c.id, c.name])),
+        firstDownAt: nextFirstDownAt,
+        alertedIds: nextAlertedIds,
+        alertedNames: nextAlertedNames,
         lastSentAt: prev.lastSentAt,
       });
     }
-    return {
-      sent: false,
-      event: currentIds.length > 0 ? 'suppressed_ongoing' : 'operational',
-      reason: currentIds.length > 0 ? 'already_notified' : 'all_operational',
-    };
+
+    if (affected.length === 0) {
+      return { sent: false, event: 'operational', reason: 'all_operational' };
+    }
+    if (eligibleIds.length === 0) {
+      return {
+        sent: false,
+        event: 'pending_outage',
+        reason: 'below_min_outage_duration',
+        pendingIds: affected.map((c) => c.id).sort(),
+      };
+    }
+    return { sent: false, event: 'suppressed_ongoing', reason: 'already_notified' };
   }
 
-  const event = hasRecovered ? 'recovered' : 'down';
-  const recoveredNames = hasRecovered
-    ? prev.downIds.map((id) => prev.downNames[id] || id)
+  const event = hasRecoveredFromAlert ? 'recovered' : 'down';
+  const recoveredNames = hasRecoveredFromAlert
+    ? prev.alertedIds.map((id) => prev.alertedNames[id] || id)
     : [];
-  const payload = buildDiscordPayload(result, affected, { event, recoveredNames, config });
+  const payload = buildDiscordPayload(result, eligible, {
+    event,
+    recoveredNames,
+    firstDownAt: nextFirstDownAt,
+    now,
+    config,
+  });
 
   try {
     const res = await fetchImpl(config.url, {
@@ -215,19 +308,29 @@ export async function notifyDiscordIfNeeded(result, { fetchImpl = fetch } = {}) 
     });
 
     if (!res.ok) {
+      // Still persist firstDownAt so sustained duration tracking is not lost
+      if (!mapsEqual(prev.firstDownAt, nextFirstDownAt)) {
+        await writeAlertState({
+          firstDownAt: nextFirstDownAt,
+          alertedIds: prev.alertedIds,
+          alertedNames: prev.alertedNames,
+          lastSentAt: prev.lastSentAt,
+        });
+      }
       return { sent: false, event, reason: `discord_http_${res.status}` };
     }
 
-    const nextState = hasRecovered
-      ? { downIds: [], downNames: {}, lastSentAt: Date.now() }
+    const nextState = hasRecoveredFromAlert
+      ? { firstDownAt: {}, alertedIds: [], alertedNames: {}, lastSentAt: now }
       : {
-          downIds: currentIds,
-          downNames: Object.fromEntries(affected.map((c) => [c.id, c.name])),
-          lastSentAt: Date.now(),
+          firstDownAt: nextFirstDownAt,
+          alertedIds: eligibleIds,
+          alertedNames: Object.fromEntries(eligible.map((c) => [c.id, c.name])),
+          lastSentAt: now,
         };
     await writeAlertState(nextState);
 
-    return { sent: true, event, affectedCount: affected.length };
+    return { sent: true, event, affectedCount: eligible.length };
   } catch (err) {
     return {
       sent: false,
@@ -238,5 +341,5 @@ export async function notifyDiscordIfNeeded(result, { fetchImpl = fetch } = {}) 
 }
 
 export function _resetMemoryAlertStateForTests() {
-  memoryAlertState = { downIds: [], downNames: {}, lastSentAt: 0 };
+  memoryAlertState = { firstDownAt: {}, alertedIds: [], alertedNames: {}, lastSentAt: 0 };
 }
