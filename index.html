@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Audion Status — Live Uptime &amp; Service Health</title>
+  <meta name="description" content="Independent live status, uptime, and latency monitor for Audion Cloud Sync and API services.">
+  <meta name="theme-color" content="#121212">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <div>
+          <div class="brand-name">Audion Status</div>
+          <div class="brand-sub" id="target-host">Independent Service Monitor</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="countdown-pill mono" id="refresh-countdown" title="Auto-refresh interval">Next check: 30s</span>
+        <button type="button" class="btn" id="refresh-btn">↺ Refresh</button>
+        <a class="btn btn-ghost" id="web-portal-link" href="https://www.audionplayer.com" target="_blank" rel="noopener noreferrer">Audion Website ↗</a>
+      </div>
+    </header>
+
+    <section class="hero-banner" id="hero-banner" data-state="loading" aria-live="polite">
+      <div class="hero-left">
+        <span class="pulse-dot" id="hero-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="hero-title" id="hero-title">Checking Audion services…</h1>
+          <p class="hero-sub" id="hero-sub">Running live server-side health checks from Vercel edge.</p>
+        </div>
+      </div>
+      <div class="hero-meta mono">
+        <span id="hero-version">v—</span>
+        <span class="sep">·</span>
+        <span id="hero-checked">Last checked: —</span>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Key health metrics">
+      <article class="kpi-card">
+        <div class="kpi-label">API Round-Trip</div>
+        <div class="kpi-value mono" id="kpi-api-ms">—</div>
+        <div class="kpi-sub">Vercel → Audion VPS</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">PostgreSQL Latency</div>
+        <div class="kpi-value mono" id="kpi-db-ms">—</div>
+        <div class="kpi-sub">Live SELECT 1 probe</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Server Uptime</div>
+        <div class="kpi-value mono" id="kpi-uptime">—</div>
+        <div class="kpi-sub">Continuous process runtime</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Observed Availability</div>
+        <div class="kpi-value mono" id="kpi-availability">—</div>
+        <div class="kpi-sub" id="kpi-history-mode">Initializing history…</div>
+      </article>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">Services &amp; Uptime History</h2>
+        <div class="legend">
+          <span><i class="dot dot-ok"></i>Operational</span>
+          <span><i class="dot dot-warn"></i>Degraded</span>
+          <span><i class="dot dot-down"></i>Outage</span>
+        </div>
+      </div>
+      <div class="component-list" id="component-list">
+        <div class="empty-state">Probing endpoints…</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">Response Time Trend</h2>
+        <div class="legend">
+          <span><i class="dot dot-ok"></i>API RTT (ms)</span>
+          <span><i class="dot dot-blue"></i>PostgreSQL (ms)</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="latency-chart" height="150"></canvas>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">Recent Incidents &amp; Alerts</h2>
+        <span class="card-note mono" id="incident-count">0 active</span>
+      </div>
+      <div class="incident-list" id="incident-list">
+        <div class="empty-state">No incidents detected in the observed window.</div>
+      </div>
+    </section>
+
+    <details class="card endpoints-details">
+      <summary class="card-head summary-head">
+        <span class="card-title">Public API Endpoint Groups</span>
+        <span class="card-note mono" id="endpoint-count">—</span>
+      </summary>
+      <div class="endpoint-grid" id="endpoint-grid">
+        <div class="empty-state">Waiting for /status metadata…</div>
+      </div>
+    </details>
+
+    <footer class="footer">
+      <span>Hosted independently on Vercel · Monitors <span class="mono" id="footer-api">api.audionplayer.com</span></span>
+      <span class="mono">JSON API: <a href="/api/check" target="_blank" rel="noopener">/api/check</a></span>
+    </footer>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
