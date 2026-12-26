@@ -75,10 +75,14 @@
       <section class="section" aria-labelledby="services-heading">
         <div class="section-head">
           <h2 class="section-title" id="services-heading">Current Status</h2>
-          <span class="section-meta mono" id="target-host">api.audionplayer.com</span>
+          <ul class="status-legend" role="list" aria-label="Uptime bar key">
+            <li><span class="legend-swatch legend-ok" aria-hidden="true"></span>Operational</li>
+            <li><span class="legend-swatch legend-warn" aria-hidden="true"></span>Degraded</li>
+            <li><span class="legend-swatch legend-down" aria-hidden="true"></span>Outage</li>
+          </ul>
         </div>
 
-        <ul class="component-grid" role="list" id="component-list">
+        <ul class="component-list" role="list" id="component-list">
           <li class="component-empty">
             <p class="empty-title">Probing 6 Audion services...</p>
             <p class="empty-body">Results appear once the server check finishes.</p>

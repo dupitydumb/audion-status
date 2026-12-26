@@ -4,16 +4,18 @@ const REFRESH_INTERVAL_MS = 30000;
 
 let isFetching = false;
 let lastData = null;
+let lastHistory = [];
+let lastPersistent = false;
 
 const $ = (id) => document.getElementById(id);
 
 const STATUS_ICONS = {
   operational:
-    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="8" r="7" fill="currentColor"/><path fill="none" stroke="var(--bg-surface)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.8 8.2 7 10.4 11.4 5.8"/></svg>',
+    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="8" r="7" fill="currentColor"/><path fill="none" stroke="var(--bg-canvas)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.8 8.2 7 10.4 11.4 5.8"/></svg>',
   degraded:
-    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><path fill="currentColor" d="M8 1.4 14.8 13.8H1.2L8 1.4Z"/><path fill="none" stroke="var(--bg-surface)" stroke-width="1.6" stroke-linecap="round" d="M8 5.6v3.5M8 11.6h.01"/></svg>',
+    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><path fill="currentColor" d="M8 1.4 14.8 13.8H1.2L8 1.4Z"/><path fill="none" stroke="var(--bg-canvas)" stroke-width="1.6" stroke-linecap="round" d="M8 5.6v3.5M8 11.6h.01"/></svg>',
   outage:
-    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="currentColor"/><path fill="none" stroke="var(--bg-surface)" stroke-width="1.7" stroke-linecap="round" d="M5.4 5.4 10.6 10.6M10.6 5.4 5.4 10.6"/></svg>',
+    '<svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="currentColor"/><path fill="none" stroke="var(--bg-canvas)" stroke-width="1.7" stroke-linecap="round" d="M5.4 5.4 10.6 10.6M10.6 5.4 5.4 10.6"/></svg>',
 };
 
 const BANNER_ICONS = {
@@ -26,6 +28,12 @@ const BANNER_ICONS = {
   outage:
     '<svg viewBox="0 0 20 20" width="20" height="20"><rect x="2.2" y="2.2" width="15.6" height="15.6" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M7 7 13 13M13 7 7 13"/></svg>',
 };
+
+function getSlotCount() {
+  if (window.innerWidth < 520) return 24;
+  if (window.innerWidth < 768) return 32;
+  return 45;
+}
 
 function getCurrentScheme() {
   const meta = document.querySelector('meta[name="color-scheme"]');
@@ -109,6 +117,7 @@ function appendLocalHistory(data) {
     ts: data.checkedAt,
     overall: data.overall,
     states: Object.fromEntries(data.components.map((c) => [c.id, c.status])),
+    latencies: Object.fromEntries(data.components.map((c) => [c.id, c.latencyMs])),
   };
   const last = existing[existing.length - 1];
   const next = last && last.ts === compact.ts ? existing : [...existing, compact].slice(-60);
@@ -145,7 +154,6 @@ function renderBanner(data) {
 
   if (data.targets?.apiUrl) {
     const host = data.targets.apiUrl.replace(/^https?:\/\//, '');
-    $('target-host').textContent = host;
     $('footer-api').textContent = host;
   }
   if (data.targets?.webUrl) {
@@ -159,6 +167,10 @@ function renderBanner(data) {
 
 function renderComponents(data, historyPoints, persistent) {
   const container = $('component-list');
+  const slots = getSlotCount();
+  const recent = historyPoints.slice(-slots);
+  const padCount = Math.max(0, slots - recent.length);
+
   container.innerHTML = data.components
     .map((comp) => {
       const status = comp.status || 'operational';
@@ -167,18 +179,55 @@ function renderComponents(data, historyPoints, persistent) {
       const endpointLabel = String(comp.endpoint || '').replace(/^https?:\/\/(www\.)?/, '');
       const subText = comp.error ? comp.error : endpointLabel;
 
+      const bars = [];
+      for (let i = 0; i < padCount; i++) {
+        bars.push(
+          `<span class="uptime-bar" data-slot="${i}" data-info="No sample recorded"></span>`,
+        );
+      }
+      recent.forEach((pt, idx) => {
+        const st = pt.states?.[comp.id] || pt.overall || 'operational';
+        const ptMs = pt.latencies?.[comp.id];
+        const msPart = typeof ptMs === 'number' ? ` · ${ptMs} ms` : '';
+        const info = `${formatTime(pt.ts)} · ${formatStatusLabel(st)}${msPart}`;
+        bars.push(
+          `<span class="uptime-bar ${escapeHtml(st)}" data-slot="${padCount + idx}" data-info="${escapeHtml(info)}"></span>`,
+        );
+      });
+
+      const okCount = recent.filter((p) => (p.states?.[comp.id] || p.overall) === 'operational').length;
+      const uptimePct = recent.length > 0 ? `${((okCount / recent.length) * 100).toFixed(1)}% uptime` : 'n/a';
+      const defaultFoot = recent.length > 0 ? formatTime(recent[0].ts) : 'Window start';
+
       return `
         <li class="component-item">
-          <div class="component-info">
-            <span class="component-name">${escapeHtml(comp.name)}</span>
-            <span class="component-sub mono">${escapeHtml(subText)}</span>
+          <div class="component-top">
+            <div class="component-info">
+              <span class="component-name">${escapeHtml(comp.name)}</span>
+              <span class="component-sub mono">${escapeHtml(subText)}</span>
+            </div>
+            <div class="component-metrics">
+              <span class="component-uptime mono">${escapeHtml(uptimePct)}</span>
+              <span class="component-ms mono">${escapeHtml(latency)}</span>
+              <span class="status-tag ${escapeHtml(status)}">
+                ${icon}
+                <span>${escapeHtml(formatStatusLabel(status))}</span>
+              </span>
+            </div>
           </div>
-          <div class="component-state">
-            <span class="component-ms mono">${escapeHtml(latency)}</span>
-            <span class="status-tag ${escapeHtml(status)}">
-              ${icon}
-              <span>${escapeHtml(formatStatusLabel(status))}</span>
-            </span>
+          <div
+            class="uptime-bars"
+            style="--slots: ${slots}"
+            tabindex="0"
+            role="group"
+            aria-label="${escapeHtml(comp.name)} uptime history (${escapeHtml(uptimePct)}). Use Left and Right arrow keys to inspect checks."
+            data-active-index="${slots - 1}"
+          >
+            ${bars.join('')}
+          </div>
+          <div class="uptime-foot mono">
+            <span>${escapeHtml(defaultFoot)}</span>
+            <span class="uptime-inspect" data-default="Now">Now</span>
           </div>
         </li>
       `;
@@ -195,7 +244,32 @@ function renderComponents(data, historyPoints, persistent) {
     : `${total} session check${total === 1 ? '' : 's'}`;
 
   $('meta-strip').textContent =
-    `Server ${version} · Uptime ${uptime} · Availability ${availability} (${source})`;
+    `Server ${version} · Uptime ${uptime} · Overall availability ${availability} (${source})`;
+}
+
+function selectBar(track, bar) {
+  if (!track || !bar) return;
+  const prev = track.querySelector('.uptime-bar.is-selected');
+  if (prev && prev !== bar) prev.classList.remove('is-selected');
+  bar.classList.add('is-selected');
+  track.dataset.activeIndex = bar.dataset.slot || '0';
+
+  const row = track.closest('.component-item');
+  const inspectEl = row ? row.querySelector('.uptime-inspect') : null;
+  if (inspectEl && bar.dataset.info) {
+    inspectEl.textContent = bar.dataset.info;
+  }
+}
+
+function clearBarSelection(track) {
+  if (!track) return;
+  const prev = track.querySelector('.uptime-bar.is-selected');
+  if (prev) prev.classList.remove('is-selected');
+  const row = track.closest('.component-item');
+  const inspectEl = row ? row.querySelector('.uptime-inspect') : null;
+  if (inspectEl && inspectEl.dataset.default) {
+    inspectEl.textContent = inspectEl.dataset.default;
+  }
 }
 
 function renderIncidents(data, historyPoints) {
@@ -293,6 +367,8 @@ async function fetchStatus() {
     const persistent = Boolean(data.history?.persistent && data.history.points?.length);
     const historyPoints = persistent ? data.history.points : appendLocalHistory(data);
     lastData = data;
+    lastHistory = historyPoints;
+    lastPersistent = persistent;
 
     renderBanner(data);
     renderComponents(data, historyPoints, persistent);
@@ -307,6 +383,49 @@ async function fetchStatus() {
     $('hero-banner').removeAttribute('aria-busy');
   }
 }
+
+// Hover, tap, and keyboard inspection for per-API uptime columns
+$('component-list').addEventListener('pointerover', (e) => {
+  const bar = e.target.closest('.uptime-bar');
+  if (!bar) return;
+  selectBar(bar.closest('.uptime-bars'), bar);
+});
+
+$('component-list').addEventListener('click', (e) => {
+  const bar = e.target.closest('.uptime-bar');
+  if (!bar) return;
+  selectBar(bar.closest('.uptime-bars'), bar);
+});
+
+$('component-list').addEventListener('pointerleave', (e) => {
+  const track = e.target.closest('.uptime-bars');
+  if (track && document.activeElement !== track) {
+    clearBarSelection(track);
+  }
+}, true);
+
+$('component-list').addEventListener('keydown', (e) => {
+  const track = e.target.closest('.uptime-bars');
+  if (!track) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+
+  e.preventDefault();
+  const bars = Array.from(track.querySelectorAll('.uptime-bar'));
+  if (!bars.length) return;
+
+  let idx = Number.parseInt(track.dataset.activeIndex || String(bars.length - 1), 10);
+  if (e.key === 'ArrowLeft') idx = Math.max(0, idx - 1);
+  if (e.key === 'ArrowRight') idx = Math.min(bars.length - 1, idx + 1);
+  if (e.key === 'Home') idx = 0;
+  if (e.key === 'End') idx = bars.length - 1;
+
+  selectBar(track, bars[idx]);
+});
+
+$('component-list').addEventListener('focusout', (e) => {
+  const track = e.target.closest('.uptime-bars');
+  if (track) clearBarSelection(track);
+});
 
 $('theme-toggle').addEventListener('click', () => {
   const next = getCurrentScheme() === 'dark' ? 'light' : 'dark';
@@ -325,6 +444,15 @@ $('refresh-btn').addEventListener('click', () => {
 
 $('retry-btn').addEventListener('click', () => {
   void fetchStatus();
+});
+
+let lastSlotCount = getSlotCount();
+window.addEventListener('resize', () => {
+  const nextSlots = getSlotCount();
+  if (lastData && nextSlots !== lastSlotCount) {
+    lastSlotCount = nextSlots;
+    renderComponents(lastData, lastHistory, lastPersistent);
+  }
 });
 
 setInterval(() => {
