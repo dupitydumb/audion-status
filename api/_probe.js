@@ -1,4 +1,11 @@
-// Shared probe & optional Upstash/Vercel KV history helper (zero external deps)
+// Shared probe & Redis history helper
+
+import {
+  isRedisConfigured,
+  redisLPushTrim,
+  redisLRange,
+  redisSetNxEx,
+} from './_redis.js';
 
 const PROBE_TIMEOUT_MS = 3500;
 const PROBE_MAX_ATTEMPTS = 2;
@@ -22,12 +29,6 @@ export function getTargetConfig() {
 
 function getStatusMonitorSecret() {
   return (process.env.STATUS_MONITOR_SECRET || process.env.AUDION_STATUS_SECRET || '').trim();
-}
-
-function getKvConfig() {
-  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
-  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim();
-  return url && token ? { url, token } : null;
 }
 
 async function probeOnce(url, { parseJson = false, sendMonitorSecret = false } = {}) {
@@ -234,33 +235,14 @@ export function buildCompactSnapshot(result) {
 }
 
 export async function recordSnapshot(result) {
-  const kv = getKvConfig();
-  if (!kv) return false;
+  if (!isRedisConfigured()) return false;
 
   const compact = buildCompactSnapshot(result);
-
-  try {
-    const res = await fetch(`${kv.url}/pipeline`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify([
-        ['LPUSH', HISTORY_KEY, JSON.stringify(compact)],
-        ['LTRIM', HISTORY_KEY, 0, MAX_HISTORY_POINTS - 1],
-      ]),
-      signal: AbortSignal.timeout(4000),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return redisLPushTrim(HISTORY_KEY, compact, MAX_HISTORY_POINTS);
 }
 
 export async function recordSnapshotIfStale(result, history, minIntervalMs = CHECK_SNAPSHOT_INTERVAL_MS) {
-  const kv = getKvConfig();
-  if (!kv) return history;
+  if (!isRedisConfigured()) return history;
 
   const points = Array.isArray(history?.points) ? history.points : [];
   const lastPoint = points[points.length - 1];
@@ -271,21 +253,8 @@ export async function recordSnapshotIfStale(result, history, minIntervalMs = CHE
 
   // Acquire a short-lived NX lock in Redis so concurrent page loads do not write duplicate points
   const lockTtlSec = Math.max(30, Math.floor((minIntervalMs * 0.8) / 1000));
-  try {
-    const lockRes = await fetch(
-      `${kv.url}/set/${encodeURIComponent(HISTORY_LOCK_KEY)}/1?NX=true&EX=${lockTtlSec}`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${kv.token}` },
-        signal: AbortSignal.timeout(3000),
-      },
-    );
-    if (!lockRes.ok) return history;
-    const lockData = await lockRes.json().catch(() => null);
-    if (lockData?.result !== 'OK') return history;
-  } catch {
-    return history;
-  }
+  const locked = await redisSetNxEx(HISTORY_LOCK_KEY, '1', lockTtlSec);
+  if (!locked) return history;
 
   const saved = await recordSnapshot(result);
   if (!saved) return history;
@@ -298,29 +267,20 @@ export async function recordSnapshotIfStale(result, history, minIntervalMs = CHE
 }
 
 export async function readHistory() {
-  const kv = getKvConfig();
-  if (!kv) return { persistent: false, points: [] };
+  if (!isRedisConfigured()) return { persistent: false, points: [] };
 
-  try {
-    const res = await fetch(`${kv.url}/lrange/${encodeURIComponent(HISTORY_KEY)}/0/${MAX_HISTORY_POINTS - 1}`, {
-      headers: { Authorization: `Bearer ${kv.token}` },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!res.ok) return { persistent: true, points: [] };
-    const data = await res.json();
-    const raw = Array.isArray(data?.result) ? data.result : [];
-    const points = raw
-      .map((item) => {
-        try {
-          return typeof item === 'string' ? JSON.parse(item) : item;
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean)
-      .reverse();
-    return { persistent: true, points };
-  } catch {
-    return { persistent: true, points: [] };
-  }
+  const raw = await redisLRange(HISTORY_KEY, 0, MAX_HISTORY_POINTS - 1);
+  if (!raw) return { persistent: true, points: [] };
+
+  const points = raw
+    .map((item) => {
+      try {
+        return typeof item === 'string' ? JSON.parse(item) : item;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean)
+    .reverse();
+  return { persistent: true, points };
 }

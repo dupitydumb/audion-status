@@ -240,7 +240,7 @@ function renderComponents(data, historyPoints, persistent) {
   const okCount = historyPoints.filter((p) => p.overall === 'operational').length;
   const availability = total > 0 ? `${((okCount / total) * 100).toFixed(2)}%` : 'n/a';
   const source = persistent
-    ? `${total} saved checks`
+    ? `${total} saved check${total === 1 ? '' : 's'}`
     : `${total} session check${total === 1 ? '' : 's'}`;
 
   $('meta-strip').textContent =

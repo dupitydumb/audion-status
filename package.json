@@ -9,5 +9,8 @@
   },
   "scripts": {
     "dev": "vercel dev"
+  },
+  "dependencies": {
+    "redis": "^6.4.0"
   }
 }

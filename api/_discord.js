@@ -1,5 +1,7 @@
-// Zero-dependency Discord webhook notifier with 3-minute sustained outage threshold
-// and KV + in-memory state deduplication
+// Discord webhook notifier with 3-minute sustained outage threshold
+// and Redis + in-memory state deduplication
+
+import { isRedisConfigured, redisGet, redisSet } from './_redis.js';
 
 const ALERT_STATE_KEY = 'audion:status:discord_alert_state:v1';
 const WEBHOOK_TIMEOUT_MS = 5000;
@@ -48,12 +50,6 @@ function getWebhookConfig() {
   };
 }
 
-function getKvConfig() {
-  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
-  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim();
-  return url && token ? { url, token } : null;
-}
-
 function cloneState(state) {
   return {
     firstDownAt: { ...(state.firstDownAt || {}) },
@@ -86,20 +82,16 @@ function normalizeParsedState(parsed) {
 }
 
 async function readAlertState() {
-  const kv = getKvConfig();
-  if (!kv) return cloneState(memoryAlertState);
+  if (!isRedisConfigured()) return cloneState(memoryAlertState);
+
+  const { ok, value } = await redisGet(ALERT_STATE_KEY);
+  if (!ok) return cloneState(memoryAlertState);
+  if (!value) {
+    return { firstDownAt: {}, alertedIds: [], alertedNames: {}, lastSentAt: 0 };
+  }
 
   try {
-    const res = await fetch(`${kv.url}/get/${encodeURIComponent(ALERT_STATE_KEY)}`, {
-      headers: { Authorization: `Bearer ${kv.token}` },
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!res.ok) return cloneState(memoryAlertState);
-    const data = await res.json();
-    if (!data?.result) {
-      return { firstDownAt: {}, alertedIds: [], alertedNames: {}, lastSentAt: 0 };
-    }
-    const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
     return normalizeParsedState(parsed);
   } catch {
     return cloneState(memoryAlertState);
@@ -109,22 +101,8 @@ async function readAlertState() {
 async function writeAlertState(state) {
   memoryAlertState = cloneState(state);
 
-  const kv = getKvConfig();
-  if (!kv) return;
-
-  try {
-    await fetch(`${kv.url}/set/${encodeURIComponent(ALERT_STATE_KEY)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${kv.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(memoryAlertState),
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch {
-    // Keep in-memory state if KV write fails
-  }
+  if (!isRedisConfigured()) return;
+  await redisSet(ALERT_STATE_KEY, memoryAlertState);
 }
 
 function formatDuration(ms) {
