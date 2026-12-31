@@ -1,5 +1,5 @@
 import { notifyDiscordIfNeeded } from './_discord.js';
-import { readHistory, runStatusCheck } from './_probe.js';
+import { readHistory, recordSnapshotIfStale, runStatusCheck } from './_probe.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') {
@@ -8,14 +8,21 @@ export default async function handler(req, res) {
   }
 
   try {
-    const [current, history] = await Promise.all([
+    const [current, rawHistory] = await Promise.all([
       runStatusCheck(),
       readHistory(),
     ]);
 
-    await notifyDiscordIfNeeded(current);
+    const [history] = await Promise.all([
+      recordSnapshotIfStale(current, rawHistory),
+      notifyDiscordIfNeeded(current),
+    ]);
 
-    res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
+    const cacheControl = current.overall === 'operational'
+      ? 'public, s-maxage=15, stale-while-revalidate=30'
+      : 'private, no-cache, no-store, must-revalidate';
+
+    res.setHeader('Cache-Control', cacheControl);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.status(200).json({
       ...current,
